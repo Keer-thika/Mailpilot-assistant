@@ -1,0 +1,163 @@
+"""Entry points for running the master graph and resuming it after human approval."""
+import sqlite3
+import uuid
+from functools import lru_cache
+from pathlib import Path
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
+
+from pydantic import BaseModel
+
+from app.core.config import get_settings
+from app.db.models import AnalysisRecord
+from app.services import repo
+from app.orchestrator.graph import Deps, build_graph
+from app.schemas.analysis import EmailAnalysis
+from app.schemas.orchestration import ApprovalDecision, DraftOut, Reminder, RunResult
+
+
+class NoPendingApproval(RuntimeError):
+    pass
+
+
+@lru_cache
+def default_checkpointer() -> SqliteSaver:
+    """Durable checkpoints so a pending approval survives a server restart."""
+    path = Path(get_settings().checkpoint_db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return SqliteSaver(sqlite3.connect(str(path), check_same_thread=False))
+
+
+def _result(graph, config, state: dict) -> RunResult:
+    snapshot = graph.get_state(config)
+    values = snapshot.values or state
+    errors = values.get("errors", {})
+
+    analysis = None
+    if values.get("classification"):
+        analysis = EmailAnalysis(
+            message_id=values["email_meta"]["message_id"],
+            thread_id=values["email_meta"]["thread_id"],
+            classification=values["classification"],
+            summary=values.get("summary"),
+            tasks=values.get("tasks"),
+            reply=values.get("reply"),
+            skipped=values.get("skipped", []),
+            errors=errors,
+        )
+
+    draft = None
+    if values.get("draft"):
+        d = values["draft"]
+        meta = values["email_meta"]
+        decision = values.get("approval")
+        status = "pending_approval"
+        body = d["body"]
+        if decision:
+            status = "approved" if decision["decision"] in ("approve", "edit") else "rejected"
+            if decision["decision"] == "edit":
+                body = decision["body"]
+        draft = DraftOut(id=d["id"], message_id=meta["message_id"], thread_id=meta["thread_id"],
+                         to_addr=d["to"], subject=d["subject"], body=body, status=status)
+
+    if snapshot.next:  # paused at the approval interrupt
+        status = "awaiting_approval"
+    else:
+        status = values.get("status", "done")
+        if status == "running":
+            status = "done"
+    return RunResult(
+        status=status, analysis=analysis, draft=draft, errors=errors,
+        reminders=[Reminder(**r) for r in values.get("reminders", [])],
+    )
+
+
+def run_analysis(
+    deps: Deps, checkpointer, user_email: str, message_id: str,
+    want_draft: bool = False, instructions: str | None = None,
+) -> RunResult:
+    graph = build_graph(deps, checkpointer)
+    run_id = uuid.uuid4().hex  # fresh thread per run so old state never leaks into new runs
+    config = {"configurable": {"thread_id": run_id}}
+    try:
+        state = graph.invoke(
+            {"mode": "analyze", "user_email": user_email, "message_id": message_id, "run_id": run_id,
+             "want_draft": want_draft, "reply_instructions": instructions,
+             "status": "running", "errors": {}, "skipped": []},
+            config,
+        )
+    finally:
+        deps.email_cache.pop((user_email, message_id), None)
+    return _result(graph, config, state)
+
+
+def run_draft(
+    deps: Deps, checkpointer, user_email: str, message_id: str, instructions: str | None = None
+) -> RunResult:
+    """Draft a reply only (no re-analysis), then pause for human approval."""
+    graph = build_graph(deps, checkpointer)
+    run_id = uuid.uuid4().hex
+    config = {"configurable": {"thread_id": run_id}}
+    try:
+        state = graph.invoke(
+            {"mode": "draft", "user_email": user_email, "message_id": message_id, "run_id": run_id,
+             "reply_instructions": instructions, "status": "running", "errors": {}, "skipped": []},
+            config,
+        )
+    finally:
+        deps.email_cache.pop((user_email, message_id), None)
+    return _result(graph, config, state)
+
+
+class CompleteResult(BaseModel):
+    completed: list[str] = []  # stages that now have a result
+    still_missing: list[str] = []
+    errors: dict[str, str] = {}
+
+
+def run_complete(deps: Deps, checkpointer, user_email: str, message_id: str) -> CompleteResult | None:
+    """Re-run only the missing stages of a stored analysis. None if there is no such analysis."""
+    with deps.session_factory() as db:
+        rec = db.get(AnalysisRecord, (user_email, message_id))
+        missing = repo.missing_stages(rec) if rec else None
+    if missing is None:
+        return None
+    if not missing:
+        return CompleteResult()
+    graph = build_graph(deps, checkpointer)
+    run_id = uuid.uuid4().hex
+    config = {"configurable": {"thread_id": run_id}}
+    try:
+        state = graph.invoke(
+            {"mode": "complete", "user_email": user_email, "message_id": message_id, "run_id": run_id,
+             "missing": missing, "status": "running", "errors": {}, "skipped": []},
+            config,
+        )
+    finally:
+        deps.email_cache.pop((user_email, message_id), None)
+    errors = state.get("errors", {})
+    if state.get("status") == "failed":  # could not even read the email
+        return CompleteResult(still_missing=missing, errors=errors)
+    return CompleteResult(
+        completed=[s for s in missing if s not in errors],
+        still_missing=[s for s in missing if s in errors],
+        errors=errors,
+    )
+
+
+def run_reminders(deps: Deps, checkpointer, user_email: str) -> RunResult:
+    graph = build_graph(deps, checkpointer)
+    config = {"configurable": {"thread_id": uuid.uuid4().hex}}
+    state = graph.invoke({"mode": "remind", "user_email": user_email, "status": "running"}, config)
+    return _result(graph, config, state)
+
+
+def resume_with_decision(deps: Deps, checkpointer, run_id: str, decision: ApprovalDecision) -> RunResult:
+    graph = build_graph(deps, checkpointer)
+    config = {"configurable": {"thread_id": run_id}}
+    snapshot = graph.get_state(config)
+    if snapshot.next != ("approval",):
+        raise NoPendingApproval(run_id)
+    state = graph.invoke(Command(resume=decision.model_dump()), config)
+    return _result(graph, config, state)

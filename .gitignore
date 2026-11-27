@@ -1,0 +1,17 @@
+.env
+*.db
+*.sqlite3
+backend/data/*
+!backend/data/.gitkeep
+secrets/
+client_secret*.json
+token*.json
+__pycache__/
+.venv/
+node_modules/
+dist/
+.pytest_cache/
+backend/encrypted.data
+frontend/.env.phone
+*.db-shm
+*.db-wal
