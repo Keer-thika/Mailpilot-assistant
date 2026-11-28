@@ -43,7 +43,7 @@ questions about your inbox, and can watch for new mail in the background.
 ## Architecture
 
 ```
-Gmail (read-only) -> Email Reader -> sanitiser -> LangGraph pipeline (Gemini) -> SQLite -> FastAPI -> React dashboard
+Gmail (read-only) -> Email Reader -> sanitiser -> LangGraph pipeline (Gemini) -> PostgreSQL -> FastAPI -> React dashboard
                                                        ^
                           APScheduler monitor ---------+  (new mail, retries, reminders)
 ```
@@ -56,7 +56,7 @@ Gmail (read-only) -> Email Reader -> sanitiser -> LangGraph pipeline (Gemini) ->
 | LLM | Google Gemini API, free tier (`google-genai`), structured JSON output validated with Pydantic |
 | Email | Gmail API, `gmail.readonly` + `gmail.compose` |
 | Auth | Google OAuth 2.0, signed session cookie |
-| Database | SQLite (SQLAlchemy) + a separate LangGraph checkpoint database |
+| Database | **PostgreSQL** (SQLAlchemy + psycopg 3); LangGraph checkpoints live in the same database. A `sqlite:///` URL still works for a quick local run |
 | Background jobs | APScheduler (in-process) |
 
 ### Agents (`backend/app/agents/`)
@@ -161,7 +161,8 @@ To test Gemini alone with three built-in sample emails: `cd backend; .\.venv\Scr
 | `MONITOR_POLL_MINUTES` | `5` | Check interval (15 when push is on) |
 | `MONITOR_MAX_PER_CYCLE` | `5` | New emails analysed per cycle; protects the free-tier quota |
 | `GMAIL_PUSH_TOPIC`, `PUBSUB_AUDIENCE`, `PUBSUB_SERVICE_ACCOUNT` | empty | All three enable Gmail push; leave empty for polling only |
-| `DATABASE_URL`, `CHECKPOINT_DB_PATH` | `./data/…db` | SQLite files under `backend/data/` |
+| `DATABASE_URL` | `postgresql+psycopg://postgres:postgres@localhost:5432/mailpilot` | PostgreSQL. Any `postgres://` / `postgresql://` URL works (Neon, Render, local). Tables are created at startup; new columns are added automatically. A `sqlite:///./data/mailpilot.db` URL still works for a quick local run |
+| `CHECKPOINT_DB_PATH` | `./data/checkpoints.db` | Only used in SQLite mode. With PostgreSQL the paused-reply checkpoints are in the same database |
 | `BOOTSTRAP_ADMIN_EMAIL` | empty | Google account created as the first **admin** at startup. See [Users, roles and settings](#users-roles-and-settings) |
 | `ALLOWED_EMAIL_DOMAINS` | empty | Optional comma-separated domain allow-list for invitations and sign-in. Empty = any invited Google account |
 | `FRONTEND_ORIGIN` | `http://localhost:5173` | CORS and post-login redirect |
@@ -332,10 +333,22 @@ cd C:\Users\hp\Mailpilot-assistant\backend;  .\.venv\Scripts\python.exe -m pytes
 cd C:\Users\hp\Mailpilot-assistant\frontend; npm.cmd test                                   # 83 tests
 cd C:\Users\hp\Mailpilot-assistant\frontend; npm.cmd run build                               # production build
 ```
-Tests use fakes for Gmail and Gemini, plus real threads on a real SQLite file for the duplicate guard and a real SDK client against a
+Tests use fakes for Gmail and Gemini, plus real threads on a real database for the duplicate guard and a real SDK client against a
 stalled local server for the Gemini timeout. Real-service behaviour is checked by hand (see [Status](#status-25-nov-2026)).
 Frontend tests use `pool: "vmForks"` because vitest's default pools crash on Node 26. SQLAlchemy is pinned `<2.1` because 2.1's compiled
 extension is blocked by some Windows Application Control policies.
+
+**Running the suite on PostgreSQL.** By default the tests use fast in-memory SQLite. Set `TEST_DATABASE_URL` to a **throwaway** PostgreSQL
+database (every test recreates the tables) to run the same tests on the real thing, plus `tests/agents/test_postgres.py`, which checks the
+claim race, the column upgrade, UTC times and the LangGraph checkpoints on PostgreSQL:
+```powershell
+cd C:\Users\hp\Mailpilot-assistant\backend
+$env:TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/mailpilot_test"; .\.venv\Scripts\python.exe -m pytest -q
+```
+PostgreSQL enforces `VARCHAR(n)` lengths and SQLite does not, so text that comes from outside (email headers, user agents, error messages)
+is shortened to its column size just before saving instead of failing the request (`db/session.py`, covered by `test_text_limits.py`).
+If Windows Application Control blocks psycopg's compiled helper (`DLL load failed ... _psycopg`), set `PSYCOPG_IMPL=python` and put a
+folder containing PostgreSQL's `libpq.dll` on `PATH`; Linux hosts (Render) are not affected.
 
 ## Troubleshooting
 
