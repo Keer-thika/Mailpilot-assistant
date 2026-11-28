@@ -1,7 +1,11 @@
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+import logging
+
+from sqlalchemy import String, create_engine, event, inspect as sa_inspect
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+
+log = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -12,22 +16,77 @@ _engine = None
 _SessionLocal = None
 
 
+def normalize_url(url: str) -> str:
+    """Accept the URL forms hosts hand out (postgres://, postgresql://) and pin the psycopg 3 driver."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+def is_postgres(url: str) -> bool:
+    return normalize_url(url).startswith("postgresql")
+
+
+def psycopg_conninfo(url: str) -> str:
+    """The same database as a plain libpq URL (what psycopg and the LangGraph checkpointer expect)."""
+    return normalize_url(url).replace("postgresql+psycopg://", "postgresql://", 1)
+
+
+def make_engine(url: str):
+    url = normalize_url(url)
+    if url.startswith("sqlite"):
+        engine = create_engine(url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(engine, "connect")
+        def _pragmas(conn, _):  # web requests and the monitor thread share this file
+            cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA busy_timeout=5000")
+            cur.close()
+
+        return engine
+    # PostgreSQL. Everything the app stores is UTC, so pin the session time zone: a server default of
+    # another zone would otherwise shift timestamps. pre_ping/recycle survive hosts that close idle
+    # connections (Neon, Render); the pool is small because the free tiers allow few connections.
+    return create_engine(
+        url, pool_pre_ping=True, pool_recycle=300, pool_size=5, max_overflow=5,
+        connect_args={"options": "-c timezone=UTC"},
+    )
+
+
 def get_engine():
     global _engine, _SessionLocal
     if _engine is None:
-        url = get_settings().database_url
-        args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-        _engine = create_engine(url, connect_args=args)
-        if url.startswith("sqlite"):
-            @event.listens_for(_engine, "connect")
-            def _pragmas(conn, _):  # web requests and the monitor thread share this file
-                cur = conn.cursor()
-                cur.execute("PRAGMA journal_mode=WAL")
-                cur.execute("PRAGMA busy_timeout=5000")
-                cur.close()
-
+        _engine = make_engine(get_settings().database_url)
         _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
     return _engine
+
+
+_LIMITS: dict = {}
+
+
+def _text_limits(mapper) -> dict[str, int]:
+    """attribute name -> max length, for length-limited text columns (primary keys and unlimited Text excluded)."""
+    if mapper not in _LIMITS:
+        _LIMITS[mapper] = {
+            a.key: a.columns[0].type.length
+            for a in mapper.column_attrs
+            if isinstance(a.columns[0].type, String) and a.columns[0].type.length and not a.columns[0].primary_key
+        }
+    return _LIMITS[mapper]
+
+
+@event.listens_for(Session, "before_flush")
+def _fit_text_to_columns(session, flush_context, instances):
+    """SQLite ignores VARCHAR(n) but PostgreSQL rejects over-long text and fails the whole request. Headers,
+    user agents and error messages come from outside and can be long, so shorten them instead of crashing."""
+    for obj in list(session.new) + list(session.dirty):
+        for attr, limit in _text_limits(sa_inspect(obj).mapper).items():
+            value = getattr(obj, attr, None)
+            if isinstance(value, str) and len(value) > limit:
+                log.warning("Shortened %s.%s from %d to %d characters", type(obj).__name__, attr, len(value), limit)
+                setattr(obj, attr, value[:limit])
 
 
 def get_session_factory():

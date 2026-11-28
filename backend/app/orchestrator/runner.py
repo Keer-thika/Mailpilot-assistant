@@ -22,11 +22,35 @@ class NoPendingApproval(RuntimeError):
 
 
 @lru_cache
-def default_checkpointer() -> SqliteSaver:
-    """Durable checkpoints so a pending approval survives a server restart."""
+def default_checkpointer():
+    """Durable checkpoints so a pending approval survives a server restart (same database as the app)."""
+    from app.db.session import is_postgres
+
+    url = get_settings().database_url
+    if is_postgres(url):
+        return postgres_checkpointer(url)
     path = Path(get_settings().checkpoint_db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     return SqliteSaver(sqlite3.connect(str(path), check_same_thread=False))
+
+
+def postgres_checkpointer(url: str):
+    """LangGraph checkpoints in PostgreSQL. A small pool, because the saver is shared by web requests and threads."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    from app.db.session import psycopg_conninfo
+
+    pool = ConnectionPool(
+        psycopg_conninfo(url), min_size=1, max_size=4, open=True,
+        # autocommit + dict rows are required by the saver; prepare_threshold=0 keeps it working behind
+        # a transaction pooler (Neon's "-pooler" host), which cannot hold prepared statements.
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "options": "-c timezone=UTC"},
+    )
+    saver = PostgresSaver(pool)
+    saver.setup()  # creates the checkpoint tables the first time (idempotent)
+    return saver
 
 
 def _result(graph, config, state: dict) -> RunResult:

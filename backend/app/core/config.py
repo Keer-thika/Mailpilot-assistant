@@ -18,8 +18,10 @@ class Settings(BaseSettings):
     combined_analysis: bool = True
     token_encryption_key: str = ""
     session_secret: str = ""
-    database_url: str = "sqlite:///./data/mailpilot.db"
-    checkpoint_db_path: str = "./data/checkpoints.db"
+    # PostgreSQL is the primary database (local Postgres, or a hosted one such as Neon: any postgres:// URL works).
+    # A sqlite:/// URL still works for a quick local run; it then also uses checkpoint_db_path for paused replies.
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/mailpilot"
+    checkpoint_db_path: str = "./data/checkpoints.db"  # SQLite mode only; with PostgreSQL checkpoints live in the same database
     # Background monitoring
     monitor_enabled: bool = True
     monitor_poll_minutes: int = 5

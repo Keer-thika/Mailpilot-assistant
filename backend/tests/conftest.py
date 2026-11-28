@@ -29,8 +29,25 @@ from app.db.session import Base  # noqa: E402
 from app.db import models  # noqa: E402,F401
 
 
+# Set TEST_DATABASE_URL to a PostgreSQL URL to run the whole suite against real PostgreSQL (each test gets
+# freshly created tables, so the database must be a throwaway one). Unset = fast in-memory SQLite.
+TEST_PG_URL = os.environ.get("TEST_DATABASE_URL", "")
+
+
 @pytest.fixture
 def db():
+    if TEST_PG_URL:
+        from app.db.session import make_engine
+
+        engine = make_engine(TEST_PG_URL)
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine, expire_on_commit=False)()
+        yield session
+        session.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+        return
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
