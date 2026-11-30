@@ -112,7 +112,8 @@ def add_column_ddl(dialect, table_name: str, col) -> str:
     default = _default_sql(col)
     if not col.nullable and default is None:
         raise RuntimeError(f"Cannot auto-add NOT NULL column {table_name}.{col.name} without a default")
-    ddl = f'ALTER TABLE "{table_name}" ADD COLUMN "{col.name}" {col.type.compile(dialect=dialect)}'
+    exists = " IF NOT EXISTS" if getattr(dialect, "name", "") == "postgresql" else ""  # SQLite has no such clause
+    ddl = f'ALTER TABLE "{table_name}" ADD COLUMN{exists} "{col.name}" {col.type.compile(dialect=dialect)}'
     if default is not None:
         ddl += f" DEFAULT {default}"
     if not col.nullable:
@@ -120,26 +121,56 @@ def add_column_ddl(dialect, table_name: str, col) -> str:
     return ddl
 
 
+DDL_ATTEMPTS = 6
+LOCK_WAIT = "15s"
+
+
+def _execute_ddl(engine, ddl: str, attempts: int = DDL_ATTEMPTS) -> None:
+    """Run ONE schema change in its own short transaction, and try again if the database is busy.
+
+    A schema change needs an exclusive lock on its table. Doing many of them in one long transaction holds several of
+    those locks at once, and another connection (the previous deploy still serving requests, the scheduler) can end up
+    waiting on us while we wait on it: PostgreSQL then aborts one side ("deadlock detected") and the app cannot start.
+    One change per transaction holds a single lock for a moment; a lock timeout or deadlock is simply retried."""
+    import time
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    for attempt in range(attempts):
+        try:
+            with engine.begin() as conn:
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_WAIT}'"))  # never wait for a lock forever
+                conn.execute(text(ddl))
+            return
+        except OperationalError:  # deadlock detected / lock not available / database is locked
+            if attempt == attempts - 1:
+                raise
+            time.sleep(min(2 ** attempt, 10))
+
+
 def add_missing_columns(engine) -> list[str]:
     """Forward-only migration: add columns a model gained after its table was created.
 
     create_all() only creates missing TABLES, so without this an existing database would break as soon as a
     column is added to a model. Only simple additive changes are supported (no renames, drops or type changes).
+    Safe to repeat and safe to run while another instance is running: every column is its own short transaction, so a
+    failure part way leaves the columns already added in place and the next start simply continues.
     """
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
 
     added = []
     insp = inspect(engine)
-    with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            if not insp.has_table(table.name):
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        existing = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in existing:
                 continue
-            existing = {c["name"] for c in insp.get_columns(table.name)}
-            for col in table.columns:
-                if col.name in existing:
-                    continue
-                conn.execute(text(add_column_ddl(engine.dialect, table.name, col)))
-                added.append(f"{table.name}.{col.name}")
+            _execute_ddl(engine, add_column_ddl(engine.dialect, table.name, col))
+            added.append(f"{table.name}.{col.name}")
     return added
 
 
