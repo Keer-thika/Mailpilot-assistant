@@ -26,9 +26,9 @@ def _lock_for(user_email: str) -> threading.Lock:
 
 
 def _default_llm():
-    from app.llm.gemini import GeminiClient
+    from app.llm.factory import build_llm
 
-    return GeminiClient()
+    return build_llm()
 
 
 def run_for_user(

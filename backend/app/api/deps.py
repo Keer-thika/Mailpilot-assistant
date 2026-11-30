@@ -58,10 +58,10 @@ def gmail_writer(email: str = Depends(current_user), db: Session = Depends(get_d
 
 def get_llm():
     from app.llm.base import LLMError
-    from app.llm.gemini import GeminiClient
+    from app.llm.factory import build_llm
 
     try:
-        return GeminiClient()
+        return build_llm()
     except LLMError as exc:
         raise HTTPException(503, str(exc))
 

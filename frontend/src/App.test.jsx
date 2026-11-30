@@ -48,7 +48,7 @@ function makeApi(over = {}) {
     }),
     runMonitor: vi.fn().mockResolvedValue({ analyzed: 2, replies_resolved: 1, deferred: 0, errors: [] }),
     notifications: vi.fn().mockResolvedValue([
-      { id: 11, kind: "task_overdue", severity: "high", text: "Overdue (2026-11-20): File taxes", message_id: "m1", due: "2026-11-20", read: false },
+      { id: 11, kind: "reply_pending", severity: "high", text: "Waiting for your answer to Bob: Q3 report", message_id: "m1", due: null, read: false },
     ]),
     dismissNotification: vi.fn().mockResolvedValue({ ok: true }),
     ...over,
@@ -138,7 +138,9 @@ describe("dashboard", () => {
     const api = makeApi();
     render(<App api={api} />);
     await screen.findByText("Send Q3 numbers");
-    expect(screen.getByText(/1 without a date/)).toBeInTheDocument();
+    // both tasks come from the same email, so they sit under ONE parent card (no separate "without a date" group)
+    expect(screen.queryByText(/without a date/)).not.toBeInTheDocument();
+    expect(document.querySelectorAll(".task-group")).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: /mark done: send q3 numbers/i }));
     expect(api.setTaskStatus).toHaveBeenCalledWith(1, "done");
     await waitFor(() => expect(api.tasks).toHaveBeenCalledTimes(2)); // refreshed
@@ -207,50 +209,11 @@ describe("suggested replies", () => {
     expect(card.queryByRole("button", { name: /generate reply/i })).not.toBeInTheDocument();
   });
 
-  const withDraft = () => {
-    const api = makeApi({ drafts: vi.fn().mockResolvedValue([draft]) });
-    return api;
-  };
-  const openDrafts = async () => userEvent.click(await screen.findByRole("tab", { name: /suggested replies \(1\)/i }));
-
-  it("approves an unmodified draft", async () => {
-    const api = withDraft();
-    render(<App api={api} />);
-    await openDrafts();
-    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
-    expect(api.decideDraft).toHaveBeenCalledWith(7, "approve", undefined);
-    expect(await screen.findByRole("status")).toHaveTextContent(/NOT been sent/);
-  });
-
-  it("sends an edit decision with the new text when the draft was changed", async () => {
-    const api = withDraft();
-    render(<App api={api} />);
-    await openDrafts();
-    const box = screen.getByLabelText("Reply text");
-    await userEvent.clear(box);
-    await userEvent.type(box, "Different reply");
-    await userEvent.click(screen.getByRole("button", { name: /approve edited version/i }));
-    expect(api.decideDraft).toHaveBeenCalledWith(7, "edit", "Different reply");
-  });
-
-  it("rejects a draft", async () => {
-    const api = withDraft();
-    render(<App api={api} />);
-    await openDrafts();
-    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(api.decideDraft).toHaveBeenCalledWith(7, "reject", undefined);
-  });
-
-  it("shows decision errors inline and keeps the draft", async () => {
-    const api = makeApi({
-      drafts: vi.fn().mockResolvedValue([draft]),
-      decideDraft: vi.fn().mockRejectedValue(new ApiError(409, "Draft already approved")),
-    });
-    render(<App api={api} />);
-    await openDrafts();
-    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Draft already approved");
-    expect(screen.getByLabelText("Reply text")).toBeInTheDocument();
+  it("has no separate Suggested replies tab: replies are written from each email", async () => {
+    render(<App api={makeApi()} />);
+    await screen.findByText("Q3 report");
+    expect(screen.queryByRole("tab", { name: /suggested replies/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI-written drafts/i)).not.toBeInTheDocument();
   });
 });
 
@@ -357,9 +320,9 @@ describe("background monitoring", () => {
   it("lists reminders and dismisses one", async () => {
     const api = makeApi();
     render(<App api={api} />);
-    expect(await screen.findByText("Overdue (2026-11-20): File taxes")).toBeInTheDocument();
+    expect(await screen.findByText("Waiting for your answer to Bob: Q3 report")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Reminders (1)" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /dismiss reminder: overdue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /dismiss reminder: waiting for your answer/i }));
     expect(api.dismissNotification).toHaveBeenCalledWith(11);
     await waitFor(() => expect(api.notifications).toHaveBeenCalledTimes(2));
   });
@@ -396,7 +359,7 @@ describe("background monitoring", () => {
 
   it("a reminder links to its email", async () => {
     render(<App api={makeApi()} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Overdue (2026-11-20): File taxes" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Waiting for your answer to Bob: Q3 report" }));
     await waitFor(() => expect(screen.getByTestId("email-m1")).toHaveClass("focused"));
   });
 });

@@ -49,6 +49,10 @@ class ActionItem(BaseModel):
     description: str = Field(max_length=300)
     due_date: str | None = Field(None, description="YYYY-MM-DD or null")
     priority: str = Field("medium", description="low, medium or high")
+    is_reply: bool = Field(
+        False,
+        description="true ONLY when the action is itself to reply or respond to this email's sender; false for any other work",
+    )
 
     _d = field_validator("due_date", mode="before")(_iso_date_or_none)
 

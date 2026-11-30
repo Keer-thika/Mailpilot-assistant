@@ -34,7 +34,7 @@ export default function Login({ loginUrl, error: apiError }) {
           Connect Gmail
         </a>
         <p className="fine">
-          Mailpilot never deletes email. Replies to other people go out only when you press Send and confirm. The one automatic email is an optional weekly summary that you can turn on, sent from your Gmail to you only.
+          Mailpilot never deletes email. Replies to other people go out only when you press Send and confirm. Two automatic emails exist, both off until you turn them on: a weekly summary sent to you only, and one follow-up per conversation sent to the person you wrote to.
         </p>
       </div>
     </main>

@@ -2,8 +2,9 @@
 
 Kept apart from GmailClient on purpose: the analysis pipeline, the monitor and every AI agent only ever receive the
 read-only GmailClient, so they cannot send. This class is built solely by the explicit-action reply routes
-(api/routes/reply_drafts.py), and send_message() is called solely from services.replies.send_reply().
-Nothing here modifies or deletes received mail.
+(api/routes/reply_drafts.py), the weekly summary, and the opt-in automatic follow-up. send_message() is called solely
+from services.replies.send_reply(), send_to_self() solely by the weekly summary, send_followup() solely by
+services.auto_followup. Nothing here modifies or deletes received mail.
 """
 import base64
 from email import message_from_bytes
@@ -55,3 +56,31 @@ class GmailWriter:
         if to != [own_address.strip().lower()]:
             raise ValueError("A self-send must be addressed to the account owner only")
         return self._svc.users().messages().send(userId="me", body={"raw": base64.urlsafe_b64encode(mime_bytes).decode()}).execute()["id"]
+
+    @staticmethod
+    def check_followup(mime_bytes: bytes, thread_id: str, expected_to: str) -> None:
+        """Refuse anything that is not a plain one-recipient follow-up inside an existing conversation.
+
+        Enforced in the writer itself (like send_to_self): exactly ONE recipient, equal to `expected_to`; no Cc, Bcc or
+        Resent-To; an existing thread; and the X-Mailpilot-Followup marker. Raises ValueError and sends nothing otherwise.
+        """
+        if not thread_id:
+            raise ValueError("A follow-up must be sent inside an existing conversation")
+        msg = message_from_bytes(mime_bytes)
+        if msg.get("Cc") or msg.get("Bcc") or msg.get("Resent-To"):
+            raise ValueError("A follow-up may not have Cc or Bcc recipients")
+        if not msg.get("X-Mailpilot-Followup"):
+            raise ValueError("Not an automatic follow-up message")
+        to = [a.lower() for _, a in getaddresses(msg.get_all("To") or []) if a]
+        want = [a.lower() for _, a in getaddresses([expected_to]) if a]
+        if len(to) != 1 or to != want:
+            raise ValueError("A follow-up must go to the one person you originally wrote to")
+
+    def send_followup(self, mime_bytes: bytes, thread_id: str, expected_to: str) -> str:
+        """Send ONE automatic follow-up. Returns Gmail's id of the sent message once Gmail has accepted it.
+
+        Called solely from services.auto_followup, which has already claimed the follow-up atomically so it can never
+        send twice. The recipient / thread / marker checks above run again here, as the last line of defence.
+        """
+        self.check_followup(mime_bytes, thread_id, expected_to)
+        return self._svc.users().messages().send(userId="me", body=self._message(mime_bytes, thread_id)).execute()["id"]

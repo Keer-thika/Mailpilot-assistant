@@ -137,6 +137,16 @@ def init_db() -> None:
 
     with get_session_factory()() as db:
         sync_members(db)
+    try:  # group and de-duplicate tasks saved by older versions (idempotent; never blocks startup)
+        from app.services import repo
+
+        with get_session_factory()() as db:
+            repo.purge_own_digests(db)  # tasks born from Mailpilot's own summary email
+            repo.consolidate_tasks(db)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("mailpilot").exception("task consolidation skipped")
 
 
 def get_db():

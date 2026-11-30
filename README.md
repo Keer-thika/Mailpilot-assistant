@@ -4,11 +4,12 @@ An AI assistant that triages your Gmail. It reads your inbox with **read-only** 
 summarises each email, extracts tasks and deadlines, flags emails that need a reply, drafts replies for you to review, answers
 questions about your inbox, and can watch for new mail in the background.
 
-> **Mailpilot never sends email to other people on its own, and never deletes or modifies received email.** It requests `gmail.readonly`
+> **By default Mailpilot never sends email to other people on its own, and it never deletes or modifies received email.** It requests `gmail.readonly`
 > (read) and `gmail.compose` (create drafts and send). A reply goes out only when *you* press **Send** and then confirm
 > **Send now**; the server re-checks that explicit confirmation. The AI agents and the background monitor are only ever given a
-> read-only Gmail client, so they cannot send. **One opt-in exception:** if you turn on the *weekly summary email*, Mailpilot sends
-> you one email a week from your own Gmail **to your own address only** (the Gmail writer refuses any other recipient, Cc or Bcc). Details in [Replying, prompts and writing style](#replying-prompts-and-writing-style).
+> read-only Gmail client, so they cannot send. **Two opt-in exceptions, both OFF until you switch them on:** the *weekly summary email*
+> (one email a week from your own Gmail **to your own address only**; the Gmail writer refuses any other recipient, Cc or Bcc), and
+> *automatic follow-ups* (at most **one** follow-up per conversation, to the one person you originally wrote to; see [Follow-ups](#notifications-and-follow-ups)). Details in [Replying, prompts and writing style](#replying-prompts-and-writing-style).
 
 ## Status (25 Nov 2026)
 
@@ -244,6 +245,36 @@ signed-in Google email and whether your Gmail is connected, and has **Sign out**
 
 The page refreshes itself every 60 seconds to show what the background monitor did.
 
+**Tasks are grouped per email.** *Deadlines & tasks* shows one parent card per source email or conversation (with **Open in Gmail**) and that email's different
+actions as subtasks you complete one by one. Duplicates are merged: the AI gives at most one reply action per email, and one consistent matching rule
+(`services/task_dedupe.py`: same kind, compatible date, same words after normalising, or an identical key) merges the rest, keeping the other wordings as an
+*Also: ...* note. Analysing an email again updates its tasks in place (same ids) and never recreates a task you already finished or dismissed; a later email in the
+same conversation asking for the same thing joins the open task instead of adding a copy. **Overdue** / **Due soon** is shown on the task itself, so the
+*Reminders* card no longer repeats task reminders (it keeps replies you owe and drafts awaiting approval, grouped per email). Completing a task refreshes its
+reminder immediately. On startup, older duplicate *open* tasks of one conversation are merged into the oldest (history kept); done and dismissed tasks and genuinely
+different tasks are never touched.
+
+**Only what needs attention is in front.** *Deadlines & tasks* shows first the items that are overdue, due soon (within 2 days) or a reply you owe; everything else
+(later, undated, a meeting that already happened) is folded under each card ("N more in this email") or under **Later or no date**. Both cards show the first five
+and the rest on request. A *reply needed* reminder is not shown next to a reply task that already says it, and drafts awaiting approval are not listed (they can no
+longer be approved from the dashboard). An action and a deadline that say the same thing ("Reply to the request" / "Reply to the request (overdue)") are merged into one
+action; a meeting is never merged into an action.
+
+**Mailpilot's own weekly summary email is never analysed** (it would turn its own lines back into tasks). A message is skipped only when it starts with the summary
+subject *and* was sent by your own address, so someone copying the subject line is still analysed. It is recorded as processed, so neither the monitor nor the
+manual **Analyze new emails** button looks at it again, and at startup any task, reminder or summary created from one earlier is removed.
+
+**Reply tasks complete themselves.** When the AI extracts tasks it marks an action as a *reply task* only if the action is itself to reply or respond to
+that email's sender (stored with the task, together with the email's Gmail thread). When you reply in that exact thread, those tasks (and only those)
+are completed, whichever way you replied:
+- **from Mailpilot** (a confirmed Send): at once, and the Reminders card is refreshed in the same request;
+- **from Gmail**: the next monitor cycle (or **Check now**) sees your reply in the thread, completes the task and resolves its reminder in the same cycle;
+- **Mark as replied** does the same.
+
+Everything else is left alone: tasks that are not reply tasks (even in the same thread), tasks of other threads or users, tasks created before this feature
+(they have no thread link), and a reply task of a *newer* email that arrived after your reply. It happens at most once per task (a task you re-open yourself stays
+open), and a task you finished or dismissed yourself is never rewritten.
+
 ## Background monitoring
 Starts with the backend. Per connected account, every `MONITOR_POLL_MINUTES` (first run ~10 s after startup):
 1. Find new inbox mail from the last 3 days.
@@ -414,8 +445,27 @@ events and delivery records are pruned after 30 days. Each notification is also 
 
 **Follow-ups:** the monitor reads your *Sent* mail (read-only) for conversations whose newest message is yours, that look like they expect an answer
 (a question or a request such as "please", "let me know", "confirm"), and that were not sent to a no-reply address or yourself. After the waiting period
-you get a reminder. If the other person replies, it resolves itself. You can mark it done, snooze (1 day / 3 days / 1 week) or dismiss it. **Mailpilot never
-sends a follow-up for you.** No AI quota is used: the decision is rule-based.
+you get a reminder. If the other person replies, it resolves itself. You can mark it done, snooze (1 day / 3 days / 1 week) or dismiss it. **Unless you turn on
+automatic follow-ups (below), Mailpilot never sends a follow-up for you.** No AI quota is used: the decision is rule-based. Each card has **Open in Gmail**
+(the original conversation).
+
+**Automatic follow-ups (opt-in, off by default).** Settings -> Notifications -> Follow-up reminders -> **Send follow-ups automatically** (asks you to confirm; needs
+the Gmail send permission and follow-up reminders switched on). When on, once a follow-up is due (your "Remind me after" waiting time), Mailpilot sends **one** email
+from your own Gmail, by itself and without asking again, using **your own message template** (placeholders `{name}`, `{subject}`, `{days}`, `{date}`; blank = a built-in
+default). No AI writes it, so nothing is invented and a recipient's email cannot steer it. The card then reads *"Follow-up sent · waiting for reply"* and stays until the
+person replies (it closes itself as *replied*) or you press Done / Dismiss.
+
+How it is fenced:
+- **At most one per conversation, ever.** One follow-up row per (user, conversation) in the database, plus an atomic `none -> sending` claim, so a retry, a duplicate monitor
+  run, overlapping ticks or a restart cannot send twice. It is marked *sent* only after Gmail confirms; an unknown outcome (timeout, crash) is **never** retried.
+- **Re-checked right before sending:** the recipient has not replied, you have not already written again in that thread, and the follow-up is still open. A reply, **Done** or
+  **Dismiss** cancels an unsent follow-up for good (after it is sent they only close the card). **Snooze** moves the send time.
+- **Only to the one person you wrote to** (the Gmail writer refuses Cc/Bcc, a second recipient or a missing thread), threaded into the same conversation, never to no-reply
+  addresses or yourself.
+- **No surprise bursts:** only follow-ups first seen *after* you switched it on qualify, one more than 2 days overdue is dropped rather than sent late, and at most 5 go out per minute.
+- **Retries:** Gmail "busy" (429/5xx) is retried 3 times with backoff; a permission error or any other failure stops and the card says why. A test fails if any code other than
+  `services/auto_followup.py` calls the follow-up sender.
+It runs from the 60-second notification tick (so it needs `NOTIFICATIONS_ENABLED`, the default) and makes no Gmail call unless a follow-up is actually due.
 
 **Delivery channel:** Web Push (VAPID): free, no Firebase project, works on desktop browsers, Android Chrome and iPhone (iOS 16.4+, after
 Share -> Add to Home Screen). The dispatcher only knows a small `Channel` interface, so FCM can be added later as one more class.
@@ -433,7 +483,7 @@ Mailpilot sends **one** email from your own Gmail **to your own address** listin
 immediately (at most one every 10 minutes).
 
 How it is fenced: the recipient is hard-checked inside the Gmail writer (`send_to_self`: exactly your address, no Cc/Bcc, otherwise nothing is sent);
-it is the only automatic send, and a test fails if any other code calls it; no AI is used (built from stored data, so no AI cost and nothing invented);
+it is the only automatic send *to yourself*, and a test fails if any other code calls it; no AI is used (built from stored data, so no AI cost and nothing invented);
 at most one per ISO week (changing the day mid-week cannot cause a second); temporary Gmail errors are retried with backoff, but an unknown outcome
 (timeout) is not retried, to avoid a duplicate; everything quoted from emails is HTML-escaped; the sent message is recorded in the monitor ledger so Mailpilot
 never analyses its own summary, and the style learner ignores it. It needs the Gmail send permission: if you signed in before it existed, sign in again.

@@ -40,3 +40,4 @@ class RunResult(BaseModel):
     draft: DraftOut | None = None
     errors: dict[str, str] = {}
     reminders: list[Reminder] = []
+    skipped: bool = False  # Mailpilot's own summary email: deliberately not analysed

@@ -8,6 +8,7 @@ from app.db.session import get_db
 from app.gmail.client import GmailClient
 from app.gmail.writer import GmailWriter
 from app.llm.base import LLMError, QuotaExceeded
+from app.monitor import notify
 from app.schemas.reply import EditIn, GenerateIn, ReplyDraftOut, SendIn
 from app.services import replies
 from app.services.replies import ReplyError
@@ -73,7 +74,9 @@ def send(
     writer: GmailWriter = Depends(gmail_writer),
 ):
     """The ONLY way mail leaves Mailpilot. Needs the user's session and an explicit confirmation."""
-    return _out(_guard(lambda: replies.send_reply(db, writer, user, draft_id, body.expected_to)))
+    sent = _guard(lambda: replies.send_reply(db, writer, user, draft_id, body.expected_to))
+    notify.refresh_reminders(db, user)  # the reply (and any reply task it completed) leaves Reminders immediately
+    return _out(sent)
 
 
 @router.delete("/{draft_id}")

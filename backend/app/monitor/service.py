@@ -50,6 +50,7 @@ class CycleReport(BaseModel):
     already_known: int = 0
     deferred: int = 0  # new but not processed this cycle (cap reached, backoff, or claimed elsewhere)
     replies_resolved: int = 0
+    reply_tasks_completed: int = 0  # reply tasks closed because you replied (from Gmail or Mailpilot)
     tasks_escalated: int = 0
     notifications_created: int = 0
     notes: list[str] = []
@@ -167,7 +168,10 @@ def _analyze_new(user_email, sf, gmail, llm, ids, now, cfg, report: CycleReport,
         with sf() as db:
             status = finish(db, user_email, mid, ok, error, now, cfg)
         if ok:
-            report.analyzed += 1
+            if result.skipped:  # Mailpilot's own summary email: marked processed, never analysed
+                report.already_known += 1
+            else:
+                report.analyzed += 1
             streak = 0
         else:
             report.failed += 1
@@ -225,7 +229,7 @@ def _resolve_replies(user_email, sf, gmail, now, cfg, report: CycleReport) -> No
     with sf() as db:
         pending = [
             (r.message_id, r.thread_id, aware(r.received_at))
-            for r in repo.pending_replies(db, user_email)
+            for r in repo.reply_watch_list(db, user_email)
             if aware(r.received_at) > now - timedelta(days=cfg.reply_window_days)
         ][: cfg.reply_check_limit]
     for mid, thread_id, received in pending:
@@ -236,8 +240,9 @@ def _resolve_replies(user_email, sf, gmail, now, cfg, report: CycleReport) -> No
             continue
         if replied:
             with sf() as db:
-                repo.mark_reply_handled(db, user_email, mid)
+                completed = repo.handle_reply(db, user_email, mid)  # clears the flag and completes its reply tasks
             report.replies_resolved += 1
+            report.reply_tasks_completed += completed or 0
 
 
 def _scan_followups(user_email, sf, gmail, now, report: CycleReport) -> None:

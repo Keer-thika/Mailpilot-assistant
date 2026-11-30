@@ -32,6 +32,9 @@ class PrefsOut(BaseModel):
     weekly_day: int
     weekly_time: str
     can_send: bool  # Gmail permission to send was granted (needed for the weekly email); read-only
+    auto_followup_enabled: bool  # opt-in: Mailpilot sends ONE follow-up per conversation by itself
+    auto_followup_template: str  # the text it sends (the built-in default until the user edits it)
+    auto_followup_default_template: str
 
 
 class PrefsIn(BaseModel):
@@ -53,6 +56,8 @@ class PrefsIn(BaseModel):
     weekly_email_enabled: bool | None = None
     weekly_day: int | None = Field(None, ge=0, le=6)  # 0 = Monday
     weekly_time: str | None = None
+    auto_followup_enabled: bool | None = None
+    auto_followup_template: str | None = Field(None, max_length=5000)  # blank = back to the default
 
     @field_validator("summary_time", "quiet_start", "quiet_end", "weekly_time")
     @classmethod
@@ -122,6 +127,12 @@ class FollowUpOut(BaseModel):
     due_at: datetime
     due: bool  # the reminder time has arrived
     snooze_count: int
+    message_id: str  # the original message you sent: the card links to this conversation in Gmail
+    thread_id: str
+    auto_state: str = "none"  # none | sending | sent | cancelled | failed (automatic follow-up)
+    auto_scheduled: bool = False  # Mailpilot will still send the automatic follow-up when it is due
+    auto_sent_at: datetime | None = None
+    auto_note: str | None = None  # why it was cancelled / failed / is being retried
 
 
 class SnoozeIn(BaseModel):

@@ -8,16 +8,36 @@ import { THEMES } from "../lib/theme.js";
 
 export default function Settings({ api, user, role, theme, onThemeChange, onLogout, onUnauthorized }) {
   const [info, setInfo] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null); // theme-save errors
+  const [loadError, setLoadError] = useState(null); // the page could not load at all
+  const [attempt, setAttempt] = useState(0); // bumping it reloads the page data and remounts the cards
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    let live = true;
     api
       .settings()
-      .then(setInfo)
-      .catch((e) => (e.status === 401 ? onUnauthorized() : setError(e.message)));
-  }, [api, onUnauthorized]);
+      .then((s) => {
+        if (!live) return;
+        setInfo(s);
+        setLoadError(null);
+      })
+      .catch((e) => {
+        if (!live) return;
+        if (e.status === 401) onUnauthorized();
+        else setLoadError(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, onUnauthorized, attempt]);
+
+  const retry = () => {
+    setLoadError(null);
+    setInfo(null);
+    setAttempt((n) => n + 1);
+  };
 
   const choose = async (next) => {
     if (next === theme || saving) return;
@@ -40,55 +60,83 @@ export default function Settings({ api, user, role, theme, onThemeChange, onLogo
 
   return (
     <div className="settings">
+      {loadError && (
+        <div role="alert" className="error-note retry-note">
+          <span>{loadError}</span>
+          <button className="btn btn-small" onClick={retry}>
+            Retry
+          </button>
+        </div>
+      )}
       <ErrorNote error={error} />
 
-      <Card title="Appearance">
-        <fieldset className="themes" disabled={saving}>
-          <legend className="sr-only">Theme</legend>
-          {THEMES.map((t) => (
-            <label key={t.value} className={`theme-opt ${theme === t.value ? "on" : ""}`}>
-              <input type="radio" name="theme" value={t.value} checked={theme === t.value} onChange={() => choose(t.value)} />
-              <span className="theme-name">{t.label}</span>
-              <span className="fine">{t.hint}</span>
-            </label>
-          ))}
-        </fieldset>
-        <p className="fine" role="status">
-          {saving ? "Saving…" : saved ? "Saved. This theme follows you to your other devices." : "Saved to your account, so it is the same on every device."}
-        </p>
-      </Card>
-
-      <NotificationSettings api={api} onUnauthorized={onUnauthorized} />
-      <PromptManager api={api} onUnauthorized={onUnauthorized} />
-      <WritingStyle api={api} onUnauthorized={onUnauthorized} />
-
-      <Card title="Account">
-        <dl className="facts">
-          <dt>Signed in as</dt>
-          <dd>{user}</dd>
-          <dt>Role</dt>
-          <dd>{role === "admin" ? "Admin" : "Member"}</dd>
-          <dt>Gmail</dt>
-          <dd>
+      <section className="card account-head" aria-label="Account">
+        <span className="avatar avatar-lg" aria-hidden="true">
+          {(user || "?").charAt(0).toUpperCase()}
+        </span>
+        <div className="account-main">
+          <dl className="account-id">
+            <dt className="sr-only">Signed in as</dt>
+            <dd>{user}</dd>
+          </dl>
+          <div className="account-chips">
+            <span className={`tag ${role === "admin" ? "tag-admin" : ""}`}>{role === "admin" ? "Admin" : "Member"}</span>
             {info === null ? (
-              "Checking…"
-            ) : info.gmail_connected && info.can_send ? (
-              <span className="ok-text">● Connected. Mailpilot reads your mail and can save drafts or send, only when you click Send.</span>
+              <span className="tag">{loadError ? "Gmail status unavailable" : "Checking Gmail…"}</span>
             ) : info.gmail_connected ? (
-              <span className="ok-text">
-                ● Connected (read-only). To save drafts or send replies, <a href={api.loginUrl}>sign in again</a> and accept the new permission.
-              </span>
+              <span className="tag tag-status-active">● Gmail: Connected{info.can_send ? "" : " (read-only)"}</span>
             ) : (
-              <span className="bad-text">Not connected. Sign out and sign in again.</span>
+              <span className="tag tag-status-deactivated">Gmail not connected</span>
             )}
-          </dd>
-        </dl>
+          </div>
+          {info !== null && (
+            <p className="fine account-hint">
+              {info.gmail_connected && info.can_send ? (
+                "Mailpilot reads your mail and can save drafts or send, only when you click Send."
+              ) : info.gmail_connected ? (
+                <>
+                  To save drafts or send replies, <a href={api.loginUrl}>sign in again</a> and accept the new permission.
+                </>
+              ) : (
+                "Sign out and sign in again to connect Gmail."
+              )}
+            </p>
+          )}
+        </div>
         <button className="btn" onClick={onLogout}>
           Sign out
         </button>
-      </Card>
+      </section>
 
-      {role === "admin" && <AdminMembers api={api} onUnauthorized={onUnauthorized} />}
+      <div className="settings-grid">
+        <div className="settings-col">
+          <Card title="Appearance">
+            <fieldset className="themes" disabled={saving}>
+              <legend className="sr-only">Theme</legend>
+              {THEMES.map((t) => (
+                <label key={t.value} className={`theme-opt ${theme === t.value ? "on" : ""}`}>
+                  <input type="radio" name="theme" value={t.value} checked={theme === t.value} onChange={() => choose(t.value)} />
+                  <span className="theme-name">{t.label}</span>
+                  <span className="fine">{t.hint}</span>
+                </label>
+              ))}
+            </fieldset>
+            <p className="fine" role="status">
+              {saving ? "Saving…" : saved ? "Saved. This theme follows you to your other devices." : "Saved to your account, so it is the same on every device."}
+            </p>
+          </Card>
+
+          {!loadError && <NotificationSettings key={attempt} api={api} onUnauthorized={onUnauthorized} />}
+        </div>
+
+        {!loadError && (
+          <div className="settings-col">
+            <PromptManager key={attempt} api={api} onUnauthorized={onUnauthorized} />
+            <WritingStyle key={attempt} api={api} onUnauthorized={onUnauthorized} />
+            {role === "admin" && <AdminMembers key={attempt} api={api} onUnauthorized={onUnauthorized} />}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

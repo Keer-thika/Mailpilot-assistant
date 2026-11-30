@@ -9,7 +9,11 @@ from app.schemas.email import EmailMessage
 SYSTEM = (
     "You extract tasks from an email received by the user.\n"
     "- action_items: things the RECIPIENT is asked or expected to do. due_date as YYYY-MM-DD if "
-    "stated or clearly implied, else null. priority low/medium/high.\n"
+    "stated or clearly implied, else null. priority low/medium/high. is_reply = true ONLY when the action is "
+    "itself to reply or respond to this email's sender (e.g. 'Reply to Ann', 'Respond to the meeting request'); "
+    "false for any other work such as sending a file, paying, attending or preparing something. Give at most ONE "
+    "reply action per email, combining everything the reply must do into one short sentence starting with "
+    "'Reply to' (e.g. 'Reply to confirm the meeting'), and never list the same action twice in different words.\n"
     "- deadlines: explicit dates by which something must happen (YYYY-MM-DD, or null if the "
     "date is unclear).\n"
     "- meetings: scheduled meetings/calls/events with title, start (ISO 8601 if known, else null) "

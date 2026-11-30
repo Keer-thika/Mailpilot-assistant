@@ -15,6 +15,7 @@ from app.notifications import events, followups, weekly_email
 from app.notifications import prefs as P
 from app.notifications.channels import Channel, PushFailed, PushGone, get_channel
 from app.notifications.followups import FollowUpError
+from app.services import auto_followup
 from app.schemas.notifications import (
     DeviceOut, EventOut, FollowUpOut, PrefsIn, PrefsOut, PushConfig, SnoozeIn, SubscribeIn, UnsubscribeIn, WeeklyPreview,
     WeeklySent,
@@ -37,7 +38,8 @@ def _prefs_out(p, can_send: bool = False) -> PrefsOut:
         meeting_lead_minutes=sorted(int(x) for x in (p.meeting_lead_minutes or [])),
         quiet_enabled=p.quiet_enabled, quiet_start=p.quiet_start, quiet_end=p.quiet_end,
         critical_breaks_quiet=p.critical_breaks_quiet, followup_days=p.followup_days, show_details=p.show_details,
-        timezone=p.timezone,
+        timezone=p.timezone, auto_followup_enabled=bool(p.auto_followup_enabled),
+        auto_followup_template=auto_followup.effective_template(p), auto_followup_default_template=auto_followup.DEFAULT_TEMPLATE,
     )
 
 
@@ -49,9 +51,34 @@ def get_prefs(user: str = Depends(current_user), db: Session = Depends(get_db)):
 @router.patch("/notification-prefs", response_model=PrefsOut)
 def update_prefs(body: PrefsIn, user: str = Depends(current_user), db: Session = Depends(get_db)):
     p = P.get_prefs(db, user)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    data = body.model_dump(exclude_unset=True)
+
+    # Automatic follow-ups: validate EVERYTHING before changing anything, so a refusal leaves the settings untouched.
+    template_given = "auto_followup_template" in data
+    template = data.pop("auto_followup_template", None)
+    want_auto = data.pop("auto_followup_enabled", None)
+    if template_given:
+        try:
+            template = auto_followup.validate_template(template)
+        except auto_followup.TemplateError as exc:
+            raise HTTPException(422, str(exc))
+    reminders_on = data.get("followups_enabled", p.followups_enabled)
+    turning_on = want_auto is True and not p.auto_followup_enabled
+    if turning_on:
+        if not reminders_on:
+            raise HTTPException(422, "Turn on follow-up reminders first: Mailpilot needs them to notice when someone replies.")
+        if not auth.has_write_scope(db, user):
+            raise HTTPException(403, weekly_email.REAUTH)
+
+    for field, value in data.items():
         if value is not None:
             setattr(p, field, value)
+    if template_given:
+        p.auto_followup_template = template
+    if turning_on:
+        p.auto_followup_enabled, p.auto_followup_enabled_at = True, utcnow()  # only follow-ups seen from now on qualify
+    elif want_auto is False or not reminders_on:  # switching it off, or follow-up tracking itself was switched off
+        p.auto_followup_enabled, p.auto_followup_enabled_at = False, None
     db.commit()
     return _prefs_out(p, auth.has_write_scope(db, user))
 
@@ -132,9 +159,12 @@ def notification_events(limit: int = 30, user: str = Depends(current_user), db: 
 
 
 # ---- follow-ups --------------------------------------------------------------------------------------------------
-def _f(f) -> FollowUpOut:
+def _f(f, prefs) -> FollowUpOut:
+    now = utcnow()
     return FollowUpOut(id=f.id, to_addr=f.to_addr, subject=f.subject, sent_at=f.sent_at, due_at=f.due_at,
-                       due=aware(f.due_at) <= utcnow(), snooze_count=f.snooze_count)
+                       due=aware(f.due_at) <= now, snooze_count=f.snooze_count, message_id=f.message_id,
+                       thread_id=f.thread_id, auto_state=f.auto_state, auto_scheduled=auto_followup.is_scheduled(f, prefs, now),
+                       auto_sent_at=f.auto_sent_at, auto_note=f.auto_error)
 
 
 def _guard(fn):
@@ -146,22 +176,23 @@ def _guard(fn):
 
 @router.get("/followups", response_model=list[FollowUpOut])
 def list_followups(user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return [_f(f) for f in followups.list_open(db, user)]
+    prefs = P.get_prefs(db, user)
+    return [_f(f, prefs) for f in followups.list_open(db, user)]
 
 
 @router.post("/followups/{follow_id}/done", response_model=FollowUpOut)
 def followup_done(follow_id: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return _f(_guard(lambda: followups.mark_done(db, user, follow_id)))
+    return _f(_guard(lambda: followups.mark_done(db, user, follow_id)), P.get_prefs(db, user))
 
 
 @router.post("/followups/{follow_id}/dismiss", response_model=FollowUpOut)
 def followup_dismiss(follow_id: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return _f(_guard(lambda: followups.dismiss(db, user, follow_id)))
+    return _f(_guard(lambda: followups.dismiss(db, user, follow_id)), P.get_prefs(db, user))
 
 
 @router.post("/followups/{follow_id}/snooze", response_model=FollowUpOut)
 def followup_snooze(follow_id: int, body: SnoozeIn, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return _f(_guard(lambda: followups.snooze(db, user, follow_id, utcnow(), body.days, body.hours)))
+    return _f(_guard(lambda: followups.snooze(db, user, follow_id, utcnow(), body.days, body.hours)), P.get_prefs(db, user))
 
 
 # ---- weekly summary email (opt-in; to the user's own address only) --------------------------------------------------
