@@ -94,6 +94,32 @@ def get_session_factory():
     return _SessionLocal
 
 
+def _default_sql(col) -> str | None:
+    """The DEFAULT of a column as portable SQL. A true/false column must get TRUE/FALSE: PostgreSQL refuses `DEFAULT 0`
+    for a BOOLEAN (SQLite accepts either), so the model's "0"/"1" is translated."""
+    from sqlalchemy import Boolean
+
+    if col.server_default is None:
+        return None
+    arg = str(col.server_default.arg).strip()
+    if isinstance(col.type, Boolean):
+        return "TRUE" if arg.lower() in ("1", "true", "t") else "FALSE"
+    return arg if arg.lstrip("-").isdigit() else "'" + arg.replace("'", "''") + "'"
+
+
+def add_column_ddl(dialect, table_name: str, col) -> str:
+    """The ALTER TABLE statement that adds one model column to an existing table."""
+    default = _default_sql(col)
+    if not col.nullable and default is None:
+        raise RuntimeError(f"Cannot auto-add NOT NULL column {table_name}.{col.name} without a default")
+    ddl = f'ALTER TABLE "{table_name}" ADD COLUMN "{col.name}" {col.type.compile(dialect=dialect)}'
+    if default is not None:
+        ddl += f" DEFAULT {default}"
+    if not col.nullable:
+        ddl += " NOT NULL"
+    return ddl
+
+
 def add_missing_columns(engine) -> list[str]:
     """Forward-only migration: add columns a model gained after its table was created.
 
@@ -112,18 +138,7 @@ def add_missing_columns(engine) -> list[str]:
             for col in table.columns:
                 if col.name in existing:
                     continue
-                default = None
-                if col.server_default is not None:
-                    arg = str(col.server_default.arg)
-                    default = arg if arg.lstrip("-").isdigit() else "'" + arg.replace("'", "''") + "'"
-                if not col.nullable and default is None:
-                    raise RuntimeError(f"Cannot auto-add NOT NULL column {table.name}.{col.name} without a default")
-                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'
-                if default is not None:
-                    ddl += f" DEFAULT {default}"
-                if not col.nullable:
-                    ddl += " NOT NULL"
-                conn.execute(text(ddl))
+                conn.execute(text(add_column_ddl(engine.dialect, table.name, col)))
                 added.append(f"{table.name}.{col.name}")
     return added
 
