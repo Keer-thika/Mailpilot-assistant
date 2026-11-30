@@ -9,6 +9,11 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/auth/callback"
+    # Which AI provider analyses email: "gemini" (default) or "claude".
+    llm_provider: str = "gemini"
+    anthropic_api_key: str = ""
+    claude_model: str = "claude-haiku-5-5"
+    claude_timeout_seconds: int = 60
     gemini_api_key: str = ""
     # Free-tier model; change here if Google retires or renames it.
     gemini_model: str = "gemini-3.5-flash-lite"

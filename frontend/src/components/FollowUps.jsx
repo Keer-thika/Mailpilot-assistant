@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Card, ErrorNote, senderName } from "./ui.jsx";
+import { gmailUrl } from "../lib/gmail.js";
+import { Card, ErrorNote, fmtDate, senderName } from "./ui.jsx";
 
 const DAY = 86400000;
 
@@ -15,8 +16,19 @@ const sentAgo = (iso, now = Date.now()) => {
   return d === 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
 };
 
-/** Sent emails still waiting for an answer. Mailpilot only reminds: it never sends a follow-up itself. */
-export default function FollowUps({ api, onUnauthorized }) {
+// What the card says about the automatic follow-up (opt-in in Settings), or null when it is not involved.
+function autoStatus(f) {
+  const state = f.auto_state ?? "none";
+  if (state === "sent") return { text: `Follow-up sent · waiting for reply${f.auto_sent_at ? ` (${fmtDate(f.auto_sent_at)})` : ""}`, kind: "sent" };
+  if (state === "failed") return { text: `Automatic follow-up not sent. ${f.auto_note ?? ""}`.trim(), kind: "warn" };
+  if (state === "cancelled") return { text: f.auto_note || "Automatic follow-up cancelled.", kind: "note" };
+  if (f.auto_scheduled) return { text: f.due ? "Automatic follow-up: Mailpilot is sending it now." : "Automatic follow-up scheduled", kind: "scheduled" };
+  if (f.auto_note) return { text: f.auto_note, kind: "note" };
+  return null;
+}
+
+/** Sent emails still waiting for an answer. Mailpilot only reminds, unless the user turned on automatic follow-ups. */
+export default function FollowUps({ api, onUnauthorized, userEmail }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
   const [busyId, setBusyId] = useState(null);
@@ -50,7 +62,9 @@ export default function FollowUps({ api, onUnauthorized }) {
     }
   };
 
-  const due = (items ?? []).filter((f) => f.due).length;
+  // Only the ones Mailpilot will NOT send itself still need the user to write the follow-up.
+  const due = (items ?? []).filter((f) => f.due && (f.auto_state ?? "none") === "none" && !f.auto_scheduled).length;
+  const automatic = (items ?? []).some((f) => f.auto_scheduled || f.auto_state === "sent");
   return (
     <Card title={`Follow-ups${items?.length ? ` (${items.length})` : ""}`} id="section-followups">
       <ErrorNote error={error} />
@@ -61,9 +75,18 @@ export default function FollowUps({ api, onUnauthorized }) {
       ) : (
         <>
           {due > 0 && <p className="fine">{due} ready to follow up. Write the follow-up yourself in Gmail.</p>}
+          {automatic && (
+            <p className="fine">
+              Done or Dismiss cancels an automatic follow-up that has not been sent yet. Snooze moves its send time. Mailpilot never sends
+              more than one per conversation. Once it is sent, Done or Dismiss only close the card.
+            </p>
+          )}
           <ul className="tasks followups">
             {items.map((f) => {
-              const d = dueLabel(f);
+              const auto = autoStatus(f);
+              const sent = f.auto_state === "sent";
+              const d = sent ? { text: "", late: false } : dueLabel(f);
+              const link = gmailUrl(f.message_id, userEmail);
               return (
                 <li key={f.id} className={d.late ? "overdue" : ""}>
                   <div>
@@ -71,15 +94,22 @@ export default function FollowUps({ api, onUnauthorized }) {
                     <span className="fine">
                       To {senderName(f.to_addr)} · sent {sentAgo(f.sent_at)}
                     </span>
-                    <span className="task-due">{d.text}</span>
+                    {d.text && <span className="task-due">{d.text}</span>}
+                    {auto && <span className={`auto-status auto-${auto.kind}`}>{auto.text}</span>}
+                    {link && (
+                      <a className="link fine" href={link} target="_blank" rel="noopener noreferrer" aria-label={`Open in Gmail: ${f.subject}`}>
+                        Open in Gmail
+                      </a>
+                    )}
                   </div>
                   <div className="row-actions">
-                    <button className="btn btn-small" disabled={busyId === f.id} onClick={() => act(f.id, () => api.followupDone(f.id))} aria-label={`Mark follow-up done: ${f.subject}`}>
+                    <button className="btn btn-small" disabled={busyId === f.id} onClick={() => act(f.id, () => api.followupDone(f.id))} title={f.auto_scheduled ? "Close it. The automatic follow-up will not be sent." : undefined} aria-label={`Mark follow-up done: ${f.subject}`}>
                       Done
                     </button>
                     <select
                       className="role-select"
                       aria-label={`Snooze follow-up: ${f.subject}`}
+                      title={f.auto_scheduled ? "Move the automatic follow-up to a later time." : undefined}
                       value=""
                       disabled={busyId === f.id}
                       onChange={(e) => e.target.value && act(f.id, () => api.followupSnooze(f.id, Number(e.target.value)))}
@@ -89,7 +119,7 @@ export default function FollowUps({ api, onUnauthorized }) {
                       <option value="3">3 days</option>
                       <option value="7">1 week</option>
                     </select>
-                    <button className="btn btn-small btn-ghost" disabled={busyId === f.id} onClick={() => act(f.id, () => api.followupDismiss(f.id))} aria-label={`Dismiss follow-up: ${f.subject}`}>
+                    <button className="btn btn-small btn-ghost" disabled={busyId === f.id} onClick={() => act(f.id, () => api.followupDismiss(f.id))} title={f.auto_scheduled ? "Hide it. The automatic follow-up will not be sent." : undefined} aria-label={`Dismiss follow-up: ${f.subject}`}>
                       Dismiss
                     </button>
                   </div>

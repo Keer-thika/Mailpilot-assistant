@@ -1,7 +1,8 @@
 """Follow-up intelligence: find emails the user SENT that are still waiting for an answer.
 
 This module only reads Gmail and writes reminders to the local database. It never imports the Gmail writer and
-never sends anything: a follow-up email is always written and sent by the user.
+never sends anything. (The optional, opt-in automatic follow-up lives in services/auto_followup.py; this module only
+makes sure Done, Dismiss and a reply cancel it before it is sent.)
 
 How a follow-up is decided (no AI quota is used):
   * the newest message of a conversation was written by the user, so nobody has answered yet;
@@ -19,7 +20,7 @@ from googleapiclient.errors import HttpError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.timeutil import aware
+from app.core.timeutil import aware, utcnow
 from app.db.models import FollowUp, NotificationPrefs
 from app.gmail.client import GmailClient
 
@@ -61,6 +62,8 @@ def scan(db: Session, gmail: GmailClient, user: str, prefs: NotificationPrefs, n
         try:
             if gmail.thread_has_incoming_since(f.thread_id, int(aware(f.sent_at).timestamp() * 1000)):
                 f.status, f.resolution = "done", "replied"
+                if f.auto_state == "none":  # an automatic follow-up not yet sent is cancelled for good
+                    f.auto_state, f.auto_error, f.auto_updated_at = "cancelled", "They replied before a follow-up was needed.", utcnow()
                 out["resolved"] += 1
         except HttpError as exc:
             log.warning("follow-up check failed for a thread (%s)", getattr(exc.resp, "status", "?"))
@@ -119,9 +122,17 @@ def list_open(db: Session, user: str) -> list[FollowUp]:
                            .order_by(FollowUp.due_at)))
 
 
+def _cancel_auto(f: FollowUp) -> None:
+    """Done and Dismiss: an automatic follow-up that has not gone out yet never will. (One already sent stays sent.)"""
+    if f.auto_state == "none":
+        f.auto_state, f.auto_error, f.auto_updated_at = "cancelled", "You closed it before it was sent.", utcnow()
+        f.auto_next_attempt_at = None
+
+
 def mark_done(db: Session, user: str, follow_id: int) -> FollowUp:
     f = get(db, user, follow_id)
     f.status, f.resolution = "done", "user_done"
+    _cancel_auto(f)
     db.commit()
     return f
 
@@ -129,6 +140,7 @@ def mark_done(db: Session, user: str, follow_id: int) -> FollowUp:
 def dismiss(db: Session, user: str, follow_id: int) -> FollowUp:
     f = get(db, user, follow_id)
     f.status, f.resolution = "dismissed", "dismissed"
+    _cancel_auto(f)
     db.commit()
     return f
 
@@ -141,5 +153,7 @@ def snooze(db: Session, user: str, follow_id: int, now: datetime, days: int = 0,
     f.due_at = now + delta
     f.snooze_count += 1
     f.status = "open"
+    if f.auto_state == "none":
+        f.auto_next_attempt_at = None  # an automatic send waits for the NEW time (it is still at most one send)
     db.commit()
     return f

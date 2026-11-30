@@ -89,14 +89,15 @@ def test_reader_maps_gmail_http_errors():
         read_email(None, "x")
 
 
-def test_reanalysis_replaces_open_tasks_but_keeps_done(session_factory, db):
+def test_reanalysis_keeps_done_tasks_done_and_does_not_recreate_them(session_factory, db):
     deps = make_deps(session_factory)
     run_analysis(deps, MemorySaver(), USER, "m1")
     t = db.query(Task).one()
     t.status = "done"
     db.commit()
     run_analysis(deps, MemorySaver(), USER, "m1")
-    assert sorted(x.status for x in db.query(Task).all()) == ["done", "open"]
+    # the same email analysed again must not bring back a copy of work that is already finished
+    assert [(x.id, x.status) for x in db.query(Task).all()] == [(t.id, "done")]
     assert db.query(AnalysisRecord).count() == 1
 
 

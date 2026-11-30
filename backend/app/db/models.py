@@ -58,6 +58,15 @@ class Task(Base):
     priority: Mapped[str] = mapped_column(String(10), default="medium")
     status: Mapped[str] = mapped_column(String(10), default="open")  # open | done | dismissed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Reply tasks: the AI explicitly marked this action as "reply / respond to the sender" (never guessed from the text).
+    # Only these, linked to their exact Gmail thread, are completed automatically when the user replies in that thread.
+    thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_reply: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    resolution: Mapped[str | None] = mapped_column(String(20), nullable=True)  # "replied" = completed by Mailpilot on a reply
+    # Matching identity (services/task_dedupe.py): re-analysing the same email updates this row instead of adding a copy.
+    key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Other wordings merged into this task, kept as history: ["Confirm attendance by replying", ...]
+    alt_descriptions: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class Draft(Base):
@@ -230,6 +239,11 @@ class NotificationPrefs(Base):
     weekly_email_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     weekly_day: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0 = Monday ... 6 = Sunday
     weekly_time: Mapped[str] = mapped_column(String(5), default="08:00", server_default="08:00")  # HH:MM, user's time zone
+    # Automatic follow-up emails (opt-in, OFF for everyone until they switch it on). Mailpilot then sends ONE follow-up
+    # per conversation, written from this template, from the user's own Gmail. See services/auto_followup.py.
+    auto_followup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    auto_followup_template: Mapped[str | None] = mapped_column(Text, nullable=True)  # None/blank = the built-in default
+    auto_followup_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
@@ -306,3 +320,16 @@ class FollowUp(Base):
     resolution: Mapped[str | None] = mapped_column(String(20), nullable=True)  # replied | user_done | dismissed
     snooze_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Automatic follow-up email. One row per (user, thread) + the atomic none -> sending claim = at most ONE send ever.
+    #   none      not sent (yet); eligible when the user enabled automation and the follow-up is due
+    #   sending   claimed by one job, Gmail call in flight (never retried blindly: the outcome may be unknown)
+    #   sent      Gmail confirmed delivery
+    #   cancelled never sent on purpose: replied first, Done/Dismiss, you already followed up, or too late
+    #   failed    gave up (permission, Gmail error, retries used up, unknown outcome); never retried automatically
+    auto_state: Mapped[str] = mapped_column(String(10), default="none", server_default="none")
+    auto_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    auto_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Gmail id of the sent follow-up
+    auto_error: Mapped[str | None] = mapped_column(Text, nullable=True)  # why it was cancelled / failed / is retrying

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Chat from "../components/Chat.jsx";
 import Deadlines from "../components/Deadlines.jsx";
 import FollowUps from "../components/FollowUps.jsx";
-import Drafts from "../components/Drafts.jsx";
 import EmailFeed from "../components/EmailFeed.jsx";
 import NotificationBell from "../components/NotificationBell.jsx";
 import MonitorBar from "../components/MonitorBar.jsx";
@@ -41,13 +40,11 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
   const [stats, setStats] = useState(null);
   const [emails, setEmails] = useState([]);
   const [tasks, setTasks] = useState([]);
-  const [drafts, setDrafts] = useState([]);
   const [reminders, setReminders] = useState([]);
   const [monitor, setMonitor] = useState(null);
   const [checking, setChecking] = useState(false);
   const [filter, setFilter] = useState("all");
   const [focusId, setFocusId] = useState(null);
-  const [tab, setTab] = useState("chat");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -64,11 +61,10 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
 
   const reload = useCallback(async () => {
     try {
-      const [s, e, t, d, n, m] = await Promise.all([
+      const [s, e, t, n, m] = await Promise.all([
         api.stats(),
         api.emails(),
         api.tasks(),
-        api.drafts(),
         // Secondary panels must never take the whole dashboard down.
         api.notifications().catch(() => []),
         api.monitorStatus().catch(() => null),
@@ -76,7 +72,6 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
       setStats(s);
       setEmails(e);
       setTasks(t);
-      setDrafts(d);
       setReminders(n);
       setMonitor(m);
       setError(null);
@@ -145,6 +140,7 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
       setNotice(
         `Checked: ${r.analyzed} new email${r.analyzed === 1 ? "" : "s"} analyzed` +
           (r.replies_resolved ? `, ${r.replies_resolved} reply flag${r.replies_resolved === 1 ? "" : "s"} cleared` : "") +
+          (r.reply_tasks_completed ? `, ${r.reply_tasks_completed} reply task${r.reply_tasks_completed === 1 ? "" : "s"} completed` : "") +
           (r.deferred ? `, ${r.deferred} waiting for the next check` : "") +
           (r.errors?.length ? `. Problem: ${shortReason(r.errors[0])}` : ".")
       );
@@ -160,11 +156,6 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
     }
   };
 
-  const suggest = act(async (id) => {
-    await api.suggestReply(id);
-    setTab("drafts");
-    setNotice("Draft ready for your review under Suggested replies.");
-  });
   const replied = act((id) => api.markReplied(id));
   // Retry only the stages that failed. A run that fails again still refreshes (attempt counts, reasons)
   // and then throws so the email card can show why.
@@ -183,10 +174,6 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
     setNotice(r.completed?.length ? "Analysis completed." : "Nothing was missing.");
   };
   const taskDone = act((id) => api.setTaskStatus(id, "done"));
-  const decide = act(async (id, decision, body) => {
-    await api.decideDraft(id, decision, body);
-    setNotice(decision === "reject" ? "Draft rejected." : "Reply approved. It has NOT been sent: use Generate reply to send a reply.");
-  });
   const ask = async (q) => {
     try {
       return await api.chat(q);
@@ -302,26 +289,10 @@ export default function Dashboard({ api, user, role = "member", theme = "system"
           />
           <div className="side">
             <Reminders items={reminders} onDismiss={dismissReminder} onOpenEmail={openEmail} />
-            <Deadlines tasks={tasks} onDone={taskDone} />
-            <FollowUps api={api} onUnauthorized={onUnauthorized} />
-            <Card
-              id="section-chat"
-              right={
-                <div className="tabs" role="tablist">
-                  <button role="tab" aria-selected={tab === "chat"} className={tab === "chat" ? "active" : ""} onClick={() => setTab("chat")}>
-                    Chat
-                  </button>
-                  <button role="tab" aria-selected={tab === "drafts"} className={tab === "drafts" ? "active" : ""} onClick={() => setTab("drafts")}>
-                    Suggested replies{drafts.length ? ` (${drafts.length})` : ""}
-                  </button>
-                </div>
-              }
-            >
-              {tab === "chat" ? (
-                <Chat onAsk={ask} emails={emails} onOpenEmail={openEmail} />
-              ) : (
-                <Drafts drafts={drafts} onDecide={decide} />
-              )}
+            <Deadlines tasks={tasks} onDone={taskDone} userEmail={user} />
+            <FollowUps api={api} onUnauthorized={onUnauthorized} userEmail={user} />
+            <Card id="section-chat" title="Chat">
+              <Chat onAsk={ask} emails={emails} onOpenEmail={openEmail} />
             </Card>
           </div>
         </div>

@@ -10,8 +10,11 @@ from langgraph.types import Command
 from pydantic import BaseModel
 
 from app.core.config import get_settings
-from app.db.models import AnalysisRecord
+from app.agents.email_reader import read_email
+from app.core.timeutil import utcnow
+from app.db.models import AnalysisRecord, ProcessedMessage
 from app.services import repo
+from app.services.own_digest import is_own_digest
 from app.orchestrator.graph import Deps, build_graph
 from app.schemas.analysis import EmailAnalysis
 from app.schemas.orchestration import ApprovalDecision, DraftOut, Reminder, RunResult
@@ -97,10 +100,32 @@ def _result(graph, config, state: dict) -> RunResult:
     )
 
 
+def _is_own_summary(deps: Deps, user_email: str, message_id: str) -> bool:
+    """Is this Mailpilot's own weekly summary (from you, to you)? If so it is marked as processed and never analysed.
+    The email is read once and cached, so a normal analysis does not read it a second time."""
+    key = (user_email, message_id)
+    try:
+        if key not in deps.email_cache:
+            deps.email_cache[key] = read_email(deps.gmail, message_id)
+        mail = deps.email_cache[key]
+    except Exception:  # noqa: BLE001  (a read problem is reported by the normal analysis below)
+        return False
+    if not is_own_digest(mail.subject, mail.sender, user_email):
+        return False
+    deps.email_cache.pop(key, None)
+    if deps.session_factory is not None:
+        with deps.session_factory() as db:  # so no path (monitor or manual) looks at it again
+            db.merge(ProcessedMessage(user_email=user_email, message_id=message_id, status="done", attempts=0, updated_at=utcnow()))
+            db.commit()
+    return True
+
+
 def run_analysis(
     deps: Deps, checkpointer, user_email: str, message_id: str,
     want_draft: bool = False, instructions: str | None = None,
 ) -> RunResult:
+    if _is_own_summary(deps, user_email, message_id):
+        return RunResult(status="done", skipped=True)
     graph = build_graph(deps, checkpointer)
     run_id = uuid.uuid4().hex  # fresh thread per run so old state never leaks into new runs
     config = {"configurable": {"thread_id": run_id}}

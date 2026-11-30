@@ -19,7 +19,7 @@ from app.gmail.client import GmailClient
 from app.gmail.writer import GmailWriter
 from app.gmail.compose import build_reply_mime, reply_recipient, reply_subject, threading_headers
 from app.llm.base import LLMClient
-from app.services import prompts, style
+from app.services import prompts, repo, style
 from app.services.prompts import PromptError
 
 
@@ -213,10 +213,8 @@ def send_reply(db: Session, writer: GmailWriter, user: str, draft_id: int, expec
         db.commit()
         raise ReplyError(502, d.last_error)
     d.status, d.gmail_message_id, d.sent_at, d.last_error = "sent", sent_id, utcnow(), None
-    rec = db.get(AnalysisRecord, (user, d.message_id))
-    if rec is not None:
-        rec.reply_handled = True  # replying clears the "reply needed" flag
-    db.commit()
+    # Replying clears the "reply needed" flag and completes the reply tasks this reply answers (same thread only).
+    repo.handle_reply(db, user, d.message_id, utcnow())
     if d.gmail_draft_id:  # the saved Gmail draft is now stale; remove it (best effort)
         try:
             writer.delete_draft(d.gmail_draft_id)

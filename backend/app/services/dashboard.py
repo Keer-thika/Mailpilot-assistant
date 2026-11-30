@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import AnalysisRecord, ReplyDraft
+from app.db.models import AnalysisRecord, ProcessedMessage, ReplyDraft
 from app.services import repo
 
 
@@ -109,10 +109,19 @@ def list_analyses(
 def analyzed_ids(db: Session, user_email: str, ids: list[str]) -> set[str]:
     if not ids:
         return set()
-    return set(
+    analysed = set(
         db.scalars(
             select(AnalysisRecord.message_id).where(
                 AnalysisRecord.user_email == user_email, AnalysisRecord.message_id.in_(ids)
             )
         )
     )
+    processed = set(  # also handled: e.g. Mailpilot's own summary email, which is recorded but never analysed
+        db.scalars(
+            select(ProcessedMessage.message_id).where(
+                ProcessedMessage.user_email == user_email, ProcessedMessage.message_id.in_(ids),
+                ProcessedMessage.status == "done",
+            )
+        )
+    )
+    return analysed | processed

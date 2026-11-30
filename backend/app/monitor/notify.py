@@ -38,6 +38,15 @@ def generate_notifications(db: Session, user_email: str, today: date | None = No
     return created
 
 
+def refresh_reminders(db: Session, user_email: str) -> None:
+    """Regenerate the stored reminders now, so one that just became obsolete (a reply task completed, a reply sent)
+    disappears at once instead of at the next monitor cycle. Best effort: never fails the request that called it."""
+    try:
+        generate_notifications(db, user_email)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+
+
 def list_notifications(db: Session, user_email: str, include_read: bool = False) -> list[Notification]:
     q = select(Notification).where(Notification.user_email == user_email).order_by(Notification.created_at.desc())
     if not include_read:

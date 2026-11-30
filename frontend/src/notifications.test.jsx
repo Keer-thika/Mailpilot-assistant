@@ -25,6 +25,7 @@ const PREFS = {
   meeting_lead_minutes: [15], quiet_enabled: false, quiet_start: "22:00", quiet_end: "07:00", critical_breaks_quiet: false,
   followup_days: 3, show_details: false, timezone: TZ,
   weekly_email_enabled: false, weekly_day: 0, weekly_time: "08:00", can_send: true,
+  auto_followup_enabled: false, auto_followup_template: "Hi {name}, default text", auto_followup_default_template: "Hi {name}, default text",
 };
 
 function settingsApi(over = {}) {

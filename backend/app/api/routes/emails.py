@@ -104,6 +104,9 @@ def sync_recent(
     streak = 0
     for mid in (i for i in ids if i not in done):
         r = run_analysis(deps, checkpointer, user_email, mid)
+        if r.skipped:  # Mailpilot's own summary email: not analysed, not counted
+            out.already_analyzed += 1
+            continue
         if r.status == "failed" or r.errors:
             out.failed += 1
             streak += 1

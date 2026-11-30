@@ -87,6 +87,23 @@ describe("personal settings", () => {
   });
 });
 
+describe("settings load failure", () => {
+  it("shows one banner with Retry instead of stacked errors, then recovers", async () => {
+    const settings = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(0, "Cannot reach the server. Is the backend running?"))
+      .mockResolvedValue({ email: "me@example.com", role: "member", theme: "system", gmail_connected: true, can_send: true });
+    const api = makeApi({ settings });
+    await openSettings(api);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot reach the server");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Gmail: Connected/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
 describe("admin settings", () => {
   it("lists members with role and status, and flags you", async () => {
     await openSettings(makeApi({ role: "admin" }));

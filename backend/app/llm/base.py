@@ -28,9 +28,9 @@ def _fmt_wait(seconds: int) -> str:
 class QuotaExceeded(LLMError):
     """The (daily) quota is used up. Retrying before it resets only wastes time, so callers fail fast."""
 
-    def __init__(self, retry_after_seconds: int | None = None):
+    def __init__(self, retry_after_seconds: int | None = None, provider: str = "Gemini"):
         self.retry_after_seconds = retry_after_seconds
-        msg = f"Gemini {QUOTA_MARK}"
+        msg = f"{provider} {QUOTA_MARK}"
         if retry_after_seconds:
             msg += f" (resets in about {_fmt_wait(retry_after_seconds)}) [retry_after={retry_after_seconds}s]"
         super().__init__(msg)

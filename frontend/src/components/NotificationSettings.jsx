@@ -35,6 +35,84 @@ function Toggle({ label, hint, checked, onChange, disabled }) {
   );
 }
 
+const PLACEHOLDERS = ["{name}", "{subject}", "{days}", "{date}"];
+
+/** Opt-in automatic follow-ups: ONE email per conversation, sent from the user's Gmail without asking each time. */
+function AutoFollowUp({ prefs, save, loginUrl }) {
+  const [confirming, setConfirming] = useState(false);
+  const [text, setText] = useState(prefs.auto_followup_template ?? "");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setText(prefs.auto_followup_template ?? ""), [prefs.auto_followup_template]);
+
+  const on = !!prefs.auto_followup_enabled;
+  const changed = text.trim() !== (prefs.auto_followup_template ?? "").trim();
+  const saveText = async (value) => {
+    setSaving(true);
+    await save({ auto_followup_template: value });
+    setSaving(false);
+  };
+
+  return (
+    <div className="auto-followup">
+      <Toggle
+        label="Send follow-ups automatically"
+        hint="Off by default. When on, Mailpilot sends ONE follow-up email from your Gmail, by itself and without asking you, if nobody has replied after the waiting time above. Never more than one per conversation, and only to the person you wrote to."
+        checked={on}
+        disabled={!on && !prefs.can_send}
+        onChange={(v) => (v ? setConfirming(true) : save({ auto_followup_enabled: false }))}
+      />
+      {!on && !prefs.can_send && (
+        <p className="fine">
+          Mailpilot needs Gmail's send permission first. <a href={loginUrl}>Reconnect Gmail</a> and accept the send permission.
+        </p>
+      )}
+      {confirming && (
+        <div className="confirm-bar" role="alertdialog" aria-label="Confirm automatic follow-ups">
+          <p>
+            <strong>Mailpilot will send emails from your Gmail by itself.</strong> Only conversations that start waiting <em>after</em> you
+            turn this on are included. A reply, or Done or Dismiss on its card, cancels the follow-up before it is sent. You can switch
+            this off at any time.
+          </p>
+          <div className="actions">
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setConfirming(false);
+                save({ auto_followup_enabled: true });
+              }}
+            >
+              Yes, send automatically
+            </button>
+            <button className="btn btn-ghost" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {on && (
+        <div className="notif-sub">
+          <label className="field">
+            <span>Follow-up message. Mailpilot sends exactly this text.</span>
+            <textarea rows={6} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} aria-label="Follow-up message" />
+          </label>
+          <p className="fine">
+            Filled in for each email: {PLACEHOLDERS.join(", ")} (the person's first name, the subject, days since you wrote, and the
+            date you wrote).
+          </p>
+          <div className="actions">
+            <button className="btn btn-primary" disabled={!changed || saving} onClick={() => saveText(text)}>
+              {saving ? "Saving…" : "Save message"}
+            </button>
+            <button className="btn btn-ghost" disabled={saving} onClick={() => saveText("")}>
+              Reset to default
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function NotificationSettings({ api, onUnauthorized }) {
   const [prefs, setPrefs] = useState(null);
   const [cfg, setCfg] = useState(null);
@@ -179,7 +257,7 @@ export default function NotificationSettings({ api, onUnauthorized }) {
             <input type="time" value={prefs.summary_time} onChange={(e) => e.target.value && save({ summary_time: e.target.value })} />
           </label>
         )}
-        <Toggle label="Follow-up reminders" hint="Remind me when an email I sent is still waiting for an answer. Mailpilot never sends follow-ups for you." checked={prefs.followups_enabled} onChange={(v) => save({ followups_enabled: v })} />
+        <Toggle label="Follow-up reminders" hint="Remind me when an email I sent is still waiting for an answer. Mailpilot only reminds you, unless you turn on automatic follow-ups below." checked={prefs.followups_enabled} onChange={(v) => save({ followups_enabled: v })} />
         {prefs.followups_enabled && (
           <label className="field inline-field">
             <span>Remind me after</span>
@@ -192,6 +270,7 @@ export default function NotificationSettings({ api, onUnauthorized }) {
             </select>
           </label>
         )}
+        {prefs.followups_enabled && <AutoFollowUp prefs={prefs} save={save} loginUrl={api.loginUrl} />}
       </section>
 
       <section className="notif-block" aria-label="Meeting reminders">
